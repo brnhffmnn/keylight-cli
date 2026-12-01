@@ -17,7 +17,7 @@ cargo clippy                # CI lint step
 cargo test                  # CI runs this, but there are currently no tests
 ```
 
-CI (`.github/workflows/build-ci.yml`) runs check, test, fmt, and clippy on ubuntu. Pushing a `v*` tag triggers `release.yml`, which builds per-OS binaries (e.g. `keylight-linux`). Bump `version` in `Cargo.toml` when releasing — the CLI version string comes from `CARGO_PKG_VERSION`.
+CI (`.github/workflows/build-ci.yml`) runs check, test, fmt, and clippy on ubuntu. Pushing a `v*` tag triggers `matrix.yml`, which builds per-OS binaries (`keylight-linux`, `keylight-macos`, `keylight.exe`), attests them and publishes a GitHub release; it can also be run manually from the Actions tab (build only, or with a `tag` input to publish that tag's release). GitHub fires no tag workflows if a single push contains more than 3 tags, so push release tags by name. Bump `version` in `Cargo.toml` when releasing — the CLI version string comes from `CARGO_PKG_VERSION`.
 
 `keylight-linux` in the repo root is a committed prebuilt binary, not a source file.
 

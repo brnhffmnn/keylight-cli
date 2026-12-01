@@ -1,94 +1,111 @@
 name: Matrix Build Release
 
+# Builds keylight for Linux, macOS and Windows, attests build provenance and,
+# for a tag, publishes a GitHub release with the three binaries.
+#
+#  - Push a tag `v*`            -> build + release for that tag.
+#  - Run manually (Actions tab) -> build only; artifacts are attached to the run.
+#                                  Fill in "tag" (an existing tag, e.g. v0.3.0) to
+#                                  also publish/update the release for that tag.
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish a release for (empty = build only, no release)"
+        required: false
+        type: string
 
 permissions:
-  attestations: write
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   build:
-    name: Build
+    name: Build ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            binary: keylight
+            asset: keylight-linux
+          - os: macos-latest
+            binary: keylight
+            asset: keylight-macos
+          - os: windows-latest
+            binary: keylight.exe
+            asset: keylight.exe
     steps:
       - name: Checkout sources
         uses: actions/checkout@v4
+        with:
+          # tag pushes use the pushed ref; manual runs use the given tag, or the selected branch
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install stable toolchain
-        uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: stable
-          override: true
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo --version
 
       - name: Run cargo build
-        uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --release
+        shell: bash
+        run: cargo build --release
 
-      - name: Rename binary
-        if: matrix.os == 'ubuntu-latest'
-        run: mv target/release/keylight target/release/keylight-linux
-      - name: Rename binary
-        if: matrix.os == 'macos-latest'
-        run: mv target/release/keylight target/release/keylight-macos
-      - name: Rename binary
-        if: matrix.os == 'windows-latest'
-        run: mv target/release/keylight.exe target/release/keylight.exe
+      - name: Stage binary
+        shell: bash
+        run: |
+          mkdir dist
+          cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.asset }}"
+          ls -la dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@1c608d11d69870c2092266b3f9a6f3abbf17002c # v1.4.3
+        with:
+          subject-path: dist/${{ matrix.asset }}
 
       - name: Upload cli
         uses: actions/upload-artifact@v4
         with:
           name: keylightbuild-${{ matrix.os }}
-          path: |
-            target/release/keylight-linux
-            target/release/keylight-macos
-            target/release/keylight.exe
-  
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
   release:
+    name: Publish release
+    # only when there is a tag: a tag push, or a manual run with the "tag" input filled in
+    if: ${{ github.ref_type == 'tag' || inputs.tag != '' }}
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Download built artifacts
         uses: actions/download-artifact@v4
-
-      - name: test
-        run:
-          ls -la
-
-      - name: Attest release artifacts
-        uses: actions/attest-build-provenance@1c608d11d69870c2092266b3f9a6f3abbf17002c # v1.4.3
         with:
-          subject-path: "keylightbuild-*"
+          pattern: keylightbuild-*
+          path: dist
+          merge-multiple: true
 
-  # publish:
-  #   name: Publish Release
-  #   runs-on: ubuntu-latest
-  #   needs: build
-  #   steps:
-  #     - uses: actions/download-artifact@v4
-  #       with:
-  #         name: keylightbuild-ubuntu-latest
-  #     - uses: actions/download-artifact@v4
-  #       with:
-  #         name: keylightbuild-macos-latest
-  #     - uses: actions/download-artifact@v4
-  #       with:
-  #         name: keylightbuild-windows-latest
-  #     - uses: "marvinpinto/action-automatic-releases@latest"
-  #       with:
-  #         repo_token: "${{ secrets.GITHUB_TOKEN }}"
-  #         prerelease: false
-  #         files: |
-  #           keylight.exe
-  #           keylight-linux
-  #           keylight-macos
+      - name: List files
+        run: ls -la dist
+
+      - name: Create or update release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
+          fi
