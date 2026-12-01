@@ -7,6 +7,14 @@ param (
     
     [int]$NumberOfLights = 1,
 
+    # Auto-discover all lights via mDNS instead of -ElgatoIP. Slower: every on/off waits >= ~5 s for discovery.
+    [switch]$Discover,
+
+    # Optional. Only passed to keylight when set. Without them, on/off keeps the light's current settings.
+    # Brightness: 0-100, "NN%", or low|medium|high.  Temperature: 143-344, or warm|medium|cool.
+    [string]$Brightness,
+    [string]$Temperature,
+
     # Seconds between camera power-state checks
     [int]$PollSeconds = 2,
 
@@ -35,8 +43,12 @@ if ($Help) {
     Write-Host "This script monitors your Windows webcam state and automatically toggles an Elgato Keylight."
     Write-Host "`nUSAGE:" -ForegroundColor Yellow
     Write-Host "  .\$scriptName -ElgatoIP <IP_ADDRESS> [OPTIONS]"
+    Write-Host "  .\$scriptName -Discover [OPTIONS]"
     Write-Host "`nPARAMETERS:" -ForegroundColor Yellow
-    Write-Host "  -ElgatoIP <IP>        (REQUIRED) The local IP address of your Elgato Keylight."
+    Write-Host "  -ElgatoIP <IP>        (REQUIRED unless -Discover) The local IP address of your Elgato Keylight."
+    Write-Host "  -Discover             (OPTIONAL) Find all lights via mDNS instead of -ElgatoIP. Adds >= ~5 s per on/off."
+    Write-Host "  -Brightness <value>   (OPTIONAL) 0-100, NN%, or low|medium|high. Default: keep the light's current value."
+    Write-Host "  -Temperature <value>  (OPTIONAL) 143-344, or warm|medium|cool. Default: keep the light's current value."
     Write-Host "  -KeylightExe <Path>   (OPTIONAL) Path to keylight.exe. Default: '.\keylight.exe'"
     Write-Host "  -NumberOfLights <Num> (OPTIONAL) Number of lights to control. Default: 1"
     Write-Host "  -PollSeconds <n>      (OPTIONAL) Camera check interval. Default: 2"
@@ -49,14 +61,16 @@ if ($Help) {
     Write-Host " "
     Write-Host "EXAMPLES:" -ForegroundColor Yellow
     Write-Host "  Test in console: .\$scriptName -ElgatoIP `"192.168.178.21`""
+    Write-Host "  With settings:   .\$scriptName -ElgatoIP `"192.168.178.21`" -Brightness 40 -Temperature warm"
+    Write-Host "  Autodiscovery:   .\$scriptName -Discover"
     Write-Host "  Install task:    .\$scriptName -Install -ElgatoIP `"192.168.178.21`" -KeylightExe `"C:\tools\keylight.exe`""
     exit
 }
 # --- END OF HELP BLOCK ---
 
-# Check if ElgatoIP is provided (since we made it optional for the Help screen)
-if (-not $Install -and -not $ElgatoIP) {
-    Write-Warning "Missing required parameter: -ElgatoIP"
+# Check if a target is provided (ElgatoIP is optional in the param block only so that -Help works)
+if (-not $ElgatoIP -and -not $Discover) {
+    Write-Warning "Missing required parameter: -ElgatoIP (or use -Discover)"
     Write-Host "Run '.\$scriptName -Help' for usage instructions."
     exit
 }
@@ -85,8 +99,11 @@ if ($Install) {
     Write-Host "Resolved Keylight path: $absoluteKeylightPath" -ForegroundColor DarkGray
     
     # Use the absolute path in the arguments
-    $actionArgs = "--headless powershell.exe -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -KeylightExe `"$absoluteKeylightPath`" -ElgatoIP `"$ElgatoIP`" -NumberOfLights $NumberOfLights -PollSeconds $PollSeconds -OffDelaySeconds $OffDelaySeconds -ExcludeName `"$ExcludeName`" -LogFile `"$LogFile`""
+    $actionArgs = "--headless powershell.exe -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -KeylightExe `"$absoluteKeylightPath`" -NumberOfLights $NumberOfLights -PollSeconds $PollSeconds -OffDelaySeconds $OffDelaySeconds -ExcludeName `"$ExcludeName`" -LogFile `"$LogFile`""
     if ($DeviceName) { $actionArgs += " -DeviceName `"$DeviceName`"" }
+    if ($Discover) { $actionArgs += " -Discover" } else { $actionArgs += " -ElgatoIP `"$ElgatoIP`"" }
+    if ($Brightness) { $actionArgs += " -Brightness `"$Brightness`"" }
+    if ($Temperature) { $actionArgs += " -Temperature `"$Temperature`"" }
     
     $action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument $actionArgs
     $trigger = New-ScheduledTaskTrigger -AtLogOn
@@ -143,7 +160,10 @@ function Get-ActiveCameras($devices) {
 }
 
 function Set-Light([string]$State) {
-    $cmdArgs = @("--elgato-ip", $ElgatoIP, "--number-of-lights", $NumberOfLights.ToString(), $State)
+    $cmdArgs = @(if ($Discover) { "--discover" } else { "--elgato-ip", $ElgatoIP }) + @("--number-of-lights", $NumberOfLights.ToString())
+    if ($Brightness) { $cmdArgs += @("--brightness", $Brightness) }
+    if ($Temperature) { $cmdArgs += @("--temperature", $Temperature) }
+    $cmdArgs += $State
     try {
         & $KeylightExe @cmdArgs 2>&1 | ForEach-Object { Write-Log "keylight: $_" 'DarkGray' }
         if ($LASTEXITCODE -ne 0) { Write-Log "keylight exited with code $LASTEXITCODE" 'Red' }
@@ -151,7 +171,7 @@ function Set-Light([string]$State) {
 }
 
 $devices = Get-CameraDevices
-Write-Log "Monitoring started. Target IP: $ElgatoIP. Cameras: $(if ($devices) { ($devices.FriendlyName -join ', ') } else { '(none found yet)' })" 'Cyan'
+Write-Log "Monitoring started. Target: $(if ($Discover) { 'mDNS discovery' } else { $ElgatoIP }). Cameras: $(if ($devices) { ($devices.FriendlyName -join ', ') } else { '(none found yet)' })" 'Cyan'
 Write-Host "Press Ctrl+C to exit..."
 
 $cameraActive = $false
